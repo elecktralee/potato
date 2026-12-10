@@ -699,7 +699,7 @@ Ou, mais simples ainda: se você me der acesso ao seu repositório do GitHub via
 
 Você disse: conectei no fetlify e tá aqui o cod do github
 conectei no  fetlify e tá aqui o cod do github
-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
+[token removido]
 
 09:03
 Claude respondeu: ⚠️ Para tudo agora — revogue esse token imediatamente.

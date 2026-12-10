@@ -8,17 +8,55 @@ const app = new Hono();
 app.use("*", logger(console.log));
 app.use("/*", cors({
   origin: "*",
-  allowHeaders: ["Content-Type", "Authorization"],
+  allowHeaders: ["Content-Type", "Authorization", "x-admin-token"],
   allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
   exposeHeaders: ["Content-Length"],
   maxAge: 600,
 }));
 
+// ─── ADMIN AUTH ───────────────────────────────────────────────────────────────
+// Usuário e senha vêm dos segredos da função (Supabase → Edge Functions → Secrets).
+// Sem ADMIN_PASSWORD configurado, nenhum login é aceito.
+const ADMIN_USERNAME = Deno.env.get("ADMIN_USERNAME") || "joseaparecido";
+const ADMIN_PASSWORD = Deno.env.get("ADMIN_PASSWORD") || "";
+const TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
+
+const enc = new TextEncoder();
+async function hmac(data: string): Promise<string> {
+  const keyMaterial = (Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "") + "|" + ADMIN_PASSWORD;
+  const key = await crypto.subtle.importKey("raw", enc.encode(keyMaterial), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", key, enc.encode(data));
+  return Array.from(new Uint8Array(sig)).map(b => b.toString(16).padStart(2, "0")).join("");
+}
+function safeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let r = 0;
+  for (let i = 0; i < a.length; i++) r |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return r === 0;
+}
+async function issueToken(): Promise<string> {
+  const exp = String(Date.now() + TOKEN_TTL_MS);
+  return `${exp}.${await hmac(exp)}`;
+}
+async function validToken(token: string | undefined): Promise<boolean> {
+  if (!token || !ADMIN_PASSWORD) return false;
+  const [exp, sig] = token.split(".");
+  if (!exp || !sig || Number(exp) < Date.now()) return false;
+  return safeEqual(sig, await hmac(exp));
+}
+
+app.use("/make-server-ba772e44/admin/*", async (c, next) => {
+  if (c.req.method === "OPTIONS" || c.req.path === "/make-server-ba772e44/admin/login") return next();
+  if (!(await validToken(c.req.header("x-admin-token")))) {
+    return c.json({ success: false, error: "Sessão de administrador inválida ou expirada. Faça login de novo." }, 401);
+  }
+  return next();
+});
+
 app.get("/make-server-ba772e44/health", (c) => c.json({ status: "ok" }));
 
 // ─── STUDY ROUTES ─────────────────────────────────────────────────────────────
 
-// Initialize participant session
 app.post("/make-server-ba772e44/study/init", async (c) => {
   try {
     const participantId = crypto.randomUUID();
@@ -75,7 +113,6 @@ app.post("/make-server-ba772e44/study/init", async (c) => {
   }
 });
 
-// Save consent
 app.post("/make-server-ba772e44/study/consent/:id", async (c) => {
   try {
     const id = c.req.param("id");
@@ -89,7 +126,6 @@ app.post("/make-server-ba772e44/study/consent/:id", async (c) => {
   }
 });
 
-// Save sociodemographic
 app.post("/make-server-ba772e44/study/sociodemographic/:id", async (c) => {
   try {
     const id = c.req.param("id");
@@ -118,7 +154,6 @@ app.post("/make-server-ba772e44/study/sociodemographic/:id", async (c) => {
   }
 });
 
-// Save CSS-33
 app.post("/make-server-ba772e44/study/css33/:id", async (c) => {
   try {
     const id = c.req.param("id");
@@ -145,7 +180,6 @@ app.post("/make-server-ba772e44/study/css33/:id", async (c) => {
   }
 });
 
-// Save BAI
 app.post("/make-server-ba772e44/study/bai/:id", async (c) => {
   try {
     const id = c.req.param("id");
@@ -161,7 +195,6 @@ app.post("/make-server-ba772e44/study/bai/:id", async (c) => {
   }
 });
 
-// Save GSE
 app.post("/make-server-ba772e44/study/gse/:id", async (c) => {
   try {
     const id = c.req.param("id");
@@ -177,7 +210,6 @@ app.post("/make-server-ba772e44/study/gse/:id", async (c) => {
   }
 });
 
-// Save IGT
 app.post("/make-server-ba772e44/study/igt/:id", async (c) => {
   try {
     const id = c.req.param("id");
@@ -185,8 +217,6 @@ app.post("/make-server-ba772e44/study/igt/:id", async (c) => {
     const trials: any[] = data.trials || [];
     const finalBalance = data.finalBalance || 0;
 
-    // Net scores = contagem (vantajoso − desvantajoso) por bloco de 20 tentativas
-    // Padrão Inquisit: deck3(C)/deck4(D) = vantajoso; deck1(A)/deck2(B) = desvantajoso
     const netBlock = (from: number, to: number) => {
       const block = trials.filter(t => t.trial_number >= from && t.trial_number <= to);
       const adv = block.filter(t => t.deck_chosen === "C" || t.deck_chosen === "D").length;
@@ -241,7 +271,6 @@ app.post("/make-server-ba772e44/study/igt/:id", async (c) => {
   }
 });
 
-// Complete session
 app.post("/make-server-ba772e44/study/complete/:id", async (c) => {
   try {
     const id = c.req.param("id");
@@ -264,17 +293,13 @@ app.post("/make-server-ba772e44/study/complete/:id", async (c) => {
 
 // ─── ADMIN ROUTES ─────────────────────────────────────────────────────────────
 
-const ADMIN_USERNAME = "joseaparecido";
-const ADMIN_PASSWORD = "uspribeiraopreto";
-
-// Login com validação de credenciais
 app.post("/make-server-ba772e44/admin/login", async (c) => {
   try {
     const { username, password } = await c.req.json();
-    if (username !== ADMIN_USERNAME || password !== ADMIN_PASSWORD) {
+    if (!ADMIN_PASSWORD || username !== ADMIN_USERNAME || !safeEqual(String(password || ""), ADMIN_PASSWORD)) {
       return c.json({ success: false, error: "Usuário ou senha incorretos." }, 401);
     }
-    const token = `adm-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const token = await issueToken();
     return c.json({ success: true, token });
   } catch (e) {
     return c.json({ success: false, error: String(e) }, 500);
@@ -302,7 +327,6 @@ app.get("/make-server-ba772e44/admin/metrics", async (c) => {
     const states = countBy(participants, "state");
     const healthcare = countBy(socioList, "healthcare_access");
 
-    // Completions over time (last 30 days)
     const dailyCompletions: Record<string, number> = {};
     participants.forEach(p => {
       if (p.status === "completed" && p.session_end) {
@@ -337,6 +361,33 @@ app.get("/make-server-ba772e44/admin/participants", async (c) => {
   } catch (e) { return c.json({ error: String(e) }, 500); }
 });
 
+// ─── DELETE PARTICIPANT ────────────────────────────────────────────────────────
+app.delete("/make-server-ba772e44/admin/participants/:id", async (c) => {
+  try {
+    const id = c.req.param("id");
+
+    // Apagar todos os dados do participante
+    await kv.del(`participant:${id}`);
+    await kv.del(`socio:${id}`);
+    await kv.del(`css33:${id}`);
+    await kv.del(`bai:${id}`);
+    await kv.del(`gse:${id}`);
+    await kv.del(`igt_sum:${id}`);
+
+    // Apagar tentativas individuais do IGT
+    const supabase = (await import("jsr:@supabase/supabase-js@2.49.8")).createClient(
+      Deno.env.get("SUPABASE_URL"),
+      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY"),
+    );
+    await supabase.from("kv_store_ba772e44").delete().like("key", `igt_trial:${id}:%`);
+
+    return c.json({ success: true });
+  } catch (e) {
+    console.log("Error DELETE /admin/participants:", e);
+    return c.json({ success: false, error: String(e) }, 500);
+  }
+});
+
 app.get("/make-server-ba772e44/admin/sociodemographic", async (c) => {
   try {
     const data = await kv.getByPrefix("socio:");
@@ -367,6 +418,7 @@ app.get("/make-server-ba772e44/admin/gse", async (c) => {
 
 app.get("/make-server-ba772e44/admin/analytics", async (c) => {
   try {
+    const participantList = await kv.getByPrefix("participant:") as any[];
     const socioList  = await kv.getByPrefix("socio:")    as any[];
     const baiList    = await kv.getByPrefix("bai:")      as any[];
     const css33List  = await kv.getByPrefix("css33:")    as any[];
@@ -375,6 +427,7 @@ app.get("/make-server-ba772e44/admin/analytics", async (c) => {
 
     const byPid = (list: any[]) =>
       Object.fromEntries(list.map(r => [r.participant_id, r]));
+    const socioMap = byPid(socioList);
     const baiMap   = byPid(baiList);
     const css33Map = byPid(css33List);
     const gseMap   = byPid(gseList);
@@ -394,31 +447,40 @@ app.get("/make-server-ba772e44/admin/analytics", async (c) => {
     socioList.forEach(s => {
       const age = Number(s.age);
       if (isNaN(age)) return;
-      const g = age <= 17 ? "16–17" : age <= 24 ? "18–24" : age <= 34 ? "25–34"
-              : age <= 44 ? "35–44" : age <= 54 ? "45–54" : "55+";
+      const g = age <= 17 ? "16-17" : age <= 24 ? "18-24" : age <= 34 ? "25-34"
+              : age <= 44 ? "35-44" : age <= 54 ? "45-54" : "55+";
       ageGroups[g] = (ageGroups[g] || 0) + 1;
     });
 
     const ihOrd: Record<string, number> = {
-      "Menos de 1 hora": 0.5, "1–3 horas": 2, "3–6 horas": 4.5,
-      "6–9 horas": 7.5, "Mais de 9 horas": 10,
+      "Menos de 1 hora": 0.5, "1-3 horas": 2, "3-6 horas": 4.5,
+      "6-9 horas": 7.5, "Mais de 9 horas": 10,
     };
     const hsfOrd: Record<string, number> = {
       "Raramente": 1, "Às vezes": 2, "Frequentemente": 3, "Sempre": 4,
     };
 
-    const correlationData = socioList.map(s => {
-      const pid = s.participant_id;
+    const allPids = new Set([
+      ...participantList.map(p => p.participant_id),
+      ...socioList.map(s => s.participant_id),
+      ...css33List.map(r => r.participant_id),
+      ...baiList.map(r => r.participant_id),
+      ...gseList.map(r => r.participant_id),
+      ...igtList.map(r => r.participant_id),
+    ]);
+
+    const correlationData = Array.from(allPids).map(pid => {
+      const s = socioMap[pid];
       return {
         participant_id: pid,
-        age:                    Number(s.age) || null,
-        internet_hours_ord:     ihOrd[s.internet_hours]              ?? null,
-        internet_hours_label:   s.internet_hours   || null,
-        health_search_freq_ord: hsfOrd[s.health_search_frequency]    ?? null,
-        health_search_freq_label: s.health_search_frequency          || null,
-        gender:         s.gender         || null,
-        education:      s.education      || null,
-        monthly_income: s.monthly_income || null,
+        age:                    s ? (Number(s.age) || null) : null,
+        internet_hours_ord:     s ? (ihOrd[s.internet_hours]           ?? null) : null,
+        internet_hours_label:   s ? (s.internet_hours   || null) : null,
+        health_search_freq_ord: s ? (hsfOrd[s.health_search_frequency] ?? null) : null,
+        health_search_freq_label: s ? (s.health_search_frequency || null) : null,
+        gender:         s?.gender         || null,
+        education:      s?.education      || null,
+        monthly_income: s?.monthly_income || null,
         css33_total:         css33Map[pid] ? Number(css33Map[pid].total_score)          : null,
         css33_compulsion:    css33Map[pid] ? Number(css33Map[pid].score_compulsion)     : null,
         css33_distress:      css33Map[pid] ? Number(css33Map[pid].score_distress)       : null,
@@ -429,11 +491,11 @@ app.get("/make-server-ba772e44/admin/analytics", async (c) => {
         gse_total:   gseMap[pid]   ? Number(gseMap[pid].total_score)   : null,
         igt_net:     igtMap[pid]   ? Number(igtMap[pid].net_total)     : null,
         igt_balance: igtMap[pid]   ? Number(igtMap[pid].final_balance) : null,
-        igt_net_b1:  igtMap[pid]   ? Number(igtMap[pid].net1)        : null,
-        igt_net_b2:  igtMap[pid]   ? Number(igtMap[pid].net2)        : null,
-        igt_net_b3:  igtMap[pid]   ? Number(igtMap[pid].net3)        : null,
-        igt_net_b4:  igtMap[pid]   ? Number(igtMap[pid].net4)        : null,
-        igt_net_b5:  igtMap[pid]   ? Number(igtMap[pid].net5)        : null,
+        igt_net_b1:  igtMap[pid]   ? Number(igtMap[pid].net1)          : null,
+        igt_net_b2:  igtMap[pid]   ? Number(igtMap[pid].net2)          : null,
+        igt_net_b3:  igtMap[pid]   ? Number(igtMap[pid].net3)          : null,
+        igt_net_b4:  igtMap[pid]   ? Number(igtMap[pid].net4)          : null,
+        igt_net_b5:  igtMap[pid]   ? Number(igtMap[pid].net5)          : null,
       };
     });
 
@@ -442,8 +504,8 @@ app.get("/make-server-ba772e44/admin/analytics", async (c) => {
       internetHours,
       ageGroups,
       correlationData,
-      ageGroupOrder:       ["16–17", "18–24", "25–34", "35–44", "45–54", "55+"],
-      internetHoursOrder:  ["Menos de 1 hora", "1–3 horas", "3–6 horas", "6–9 horas", "Mais de 9 horas"],
+      ageGroupOrder:       ["16-17", "18-24", "25-34", "35-44", "45-54", "55+"],
+      internetHoursOrder:  ["Menos de 1 hora", "1-3 horas", "3-6 horas", "6-9 horas", "Mais de 9 horas"],
       healthSearchOrder:   ["Raramente", "Às vezes", "Frequentemente", "Sempre"],
     });
   } catch (e) {

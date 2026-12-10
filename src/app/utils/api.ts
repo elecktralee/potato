@@ -1,4 +1,5 @@
 import { projectId, publicAnonKey } from "/utils/supabase/info";
+import { storage, STORAGE_KEYS } from "./storage";
 
 const BASE = `https://${projectId}.supabase.co/functions/v1/make-server-ba772e44`;
 
@@ -8,6 +9,9 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${publicAnonKey}`,
+      ...(path.startsWith("/admin/") && storage.get<string>(STORAGE_KEYS.ADMIN_TOKEN)
+        ? { "x-admin-token": storage.get<string>(STORAGE_KEYS.ADMIN_TOKEN) as string }
+        : {}),
       ...(options.headers || {}),
     },
   });
